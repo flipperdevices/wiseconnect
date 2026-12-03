@@ -161,4 +161,15 @@ sl_status_t sli_queue_manager_deinit(sli_queue_t *handle,
                                      sli_queue_manager_flush_handler_t flush_handler,
                                      void *context);
 
+/**
+ * @brief Count the nodes currently present in the queue.
+ *
+ * Intended for diagnostics: the result is a snapshot that may change as soon as the call returns.
+ *
+ * @param handle Queue Handle.
+ * @param count Pointer to the variable that receives the number of nodes in the queue.
+ * @return sl_status_t
+ */
+sl_status_t sli_queue_manager_get_node_count(const sli_queue_t *handle, uint32_t *count);
+
 #endif // SLI_QUEUE_MANAGER_H

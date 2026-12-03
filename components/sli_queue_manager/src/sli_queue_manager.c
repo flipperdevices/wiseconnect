@@ -385,3 +385,21 @@ sl_status_t sli_queue_manager_deinit(sli_queue_t *handle,
 {
   return sli_queue_manager_flush_queue(handle, flush_handler, context);
 }
+
+sl_status_t sli_queue_manager_get_node_count(const sli_queue_t *handle, uint32_t *count)
+{
+  if ((NULL == handle) || (NULL == count)) {
+    return SL_STATUS_INVALID_PARAMETER;
+  }
+
+  uint32_t node_count = 0;
+
+  CORE_irqState_t state = CORE_EnterAtomic();
+  for (const sli_queue_node_t *node = handle->head; node != NULL; node = node->next) {
+    node_count++;
+  }
+  CORE_ExitAtomic(state);
+
+  *count = node_count;
+  return SL_STATUS_OK;
+}

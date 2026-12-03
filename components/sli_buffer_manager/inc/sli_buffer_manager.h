@@ -64,4 +64,26 @@ sl_status_t sli_buffer_manager_allocate_buffer(const sli_buffer_manager_pool_typ
  * @param buffer Pointer to the buffer which needs to be freed.
  */
 sl_status_t sli_buffer_manager_free_buffer(sli_buffer_t buffer);
+
+/**
+ * @brief Get the usage of a dedicated buffer pool.
+ *
+ * Intended for diagnostics: the result is a snapshot that may change as soon as the call returns.
+ *
+ * @param pool_type Buffer manager pool type.
+ * @param usage Pointer to the structure that receives the pool usage.
+ * @return SL_STATUS_OK on success, SL_STATUS_NOT_INITIALIZED if the pool is not configured.
+ */
+sl_status_t sli_buffer_manager_get_pool_usage(const sli_buffer_manager_pool_types_t pool_type,
+                                              sli_buffer_manager_pool_usage_t *usage);
+
+/**
+ * @brief Get the usage of the common buffer pools, summed over all of them.
+ *
+ * Intended for diagnostics: the result is a snapshot that may change as soon as the call returns.
+ *
+ * @param usage Pointer to the structure that receives the pool usage.
+ * @return SL_STATUS_OK on success.
+ */
+sl_status_t sli_buffer_manager_get_common_pool_usage(sli_buffer_manager_pool_usage_t *usage);
 #endif

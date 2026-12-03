@@ -696,3 +696,28 @@ osPriority_t sli_hal_si91x_get_thread_priority(void)
   }
   return osThreadGetPriority(hal_thread_ID);
 }
+
+sl_status_t sli_hal_si91x_get_diagnostics(sli_hal_si91x_diagnostics_t *diagnostics)
+{
+  if (NULL == diagnostics) {
+    return SL_STATUS_INVALID_PARAMETER;
+  }
+
+  if (NULL == sli_hal_si91x_events) {
+    return SL_STATUS_NOT_INITIALIZED;
+  }
+
+  sl_status_t status = sli_queue_manager_get_node_count(&wifi_tx_queue_handle, &diagnostics->wifi_tx_queue_count);
+  VERIFY_STATUS_AND_RETURN(status);
+
+  status = sli_queue_manager_get_node_count(&ble_tx_queue_handle, &diagnostics->ble_tx_queue_count);
+  VERIFY_STATUS_AND_RETURN(status);
+
+  status = sli_queue_manager_get_node_count(&rx_queue_handle, &diagnostics->rx_queue_count);
+  VERIFY_STATUS_AND_RETURN(status);
+
+  diagnostics->pending_events          = osEventFlagsGet(sli_hal_si91x_events);
+  diagnostics->is_global_frame_pending = is_global_frame_pending;
+
+  return SL_STATUS_OK;
+}

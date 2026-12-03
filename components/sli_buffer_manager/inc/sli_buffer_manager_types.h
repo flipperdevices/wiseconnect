@@ -69,6 +69,16 @@ typedef struct {
 } sli_buffer_manager_pool_info_t;
 
 /**
+ * @struct sli_buffer_manager_pool_usage_t
+ * @brief Structure representing a snapshot of the buffer pool usage.
+ */
+typedef struct {
+  uint16_t allocated_count; ///< Number of buffers currently allocated.
+  uint16_t max_count;       ///< Maximum number of buffers in the pool(s).
+  uint8_t pool_count;       ///< Number of memory pools the counters were summed over.
+} sli_buffer_manager_pool_usage_t;
+
+/**
  * @struct sli_buffer_manager_configuration_t
  * @brief Structure representing the buffer manager configuration.
  */

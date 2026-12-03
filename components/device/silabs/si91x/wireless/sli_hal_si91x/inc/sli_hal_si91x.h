@@ -34,6 +34,20 @@
 #include "sli_routing_utility_types.h"
 #include "sli_hal_si91x_constants.h"
 #include "sli_code_classification.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+/**
+ * @brief Snapshot of the HAL state, intended for diagnostics.
+ */
+typedef struct {
+  uint32_t wifi_tx_queue_count; ///< Number of packets waiting in the Wi-Fi TX queue.
+  uint32_t ble_tx_queue_count;  ///< Number of packets waiting in the BLE TX queue.
+  uint32_t rx_queue_count;      ///< Number of packets waiting in the RX queue.
+  uint32_t pending_events;      ///< HAL thread event flags set but not yet consumed by the HAL thread.
+  bool is_global_frame_pending; ///< Whether TX is held back until the NWP answers a global frame.
+} sli_hal_si91x_diagnostics_t;
+
 /**
  * @brief Initialize the HAL instance.
  *        This API is responsible for initializing all the components, tasks and variables/resources
@@ -157,5 +171,16 @@ sl_status_t sli_hal_si91x_notify_events(uint32_t flags);
  * @return osPriority_t Thread priority of the HAL thread.
  */
 osPriority_t sli_hal_si91x_get_thread_priority(void);
+
+/**
+ * @brief Get a snapshot of the HAL state.
+ *
+ * Intended for diagnostics: the result may change as soon as the call returns.
+ *
+ * @param[out] diagnostics Pointer to the structure that receives the snapshot.
+ *
+ * @return SL_STATUS_OK on success, SL_STATUS_NOT_INITIALIZED if the HAL is not initialized.
+ */
+sl_status_t sli_hal_si91x_get_diagnostics(sli_hal_si91x_diagnostics_t *diagnostics);
 
 #endif // _SLI_HAL_SI91X_H_

@@ -586,3 +586,48 @@ sl_status_t sli_buffer_manager_free_buffer(sli_buffer_t buffer)
   CORE_ExitAtomic(state);
   return SL_STATUS_OK;
 }
+
+sl_status_t sli_buffer_manager_get_pool_usage(const sli_buffer_manager_pool_types_t pool_type,
+                                              sli_buffer_manager_pool_usage_t *usage)
+{
+  if ((pool_type >= SLI_BUFFER_MANAGER_MAX_POOL) || (usage == NULL)) {
+    return SL_STATUS_INVALID_PARAMETER;
+  }
+
+  CORE_irqState_t state = CORE_EnterAtomic();
+
+  const sli_buffer_manager_mempool_handler_t *mempool_handler = &dedicated_mempool_handlers[pool_type];
+  if (mempool_handler->mempool_memory == NULL) {
+    CORE_ExitAtomic(state);
+    return SL_STATUS_NOT_INITIALIZED;
+  }
+
+  usage->allocated_count = mempool_handler->allocated_buffer_count;
+  usage->max_count       = mempool_handler->max_buffer_count;
+  usage->pool_count      = 1;
+
+  CORE_ExitAtomic(state);
+  return SL_STATUS_OK;
+}
+
+sl_status_t sli_buffer_manager_get_common_pool_usage(sli_buffer_manager_pool_usage_t *usage)
+{
+  if (usage == NULL) {
+    return SL_STATUS_INVALID_PARAMETER;
+  }
+
+  memset(usage, 0, sizeof(sli_buffer_manager_pool_usage_t));
+
+  CORE_irqState_t state = CORE_EnterAtomic();
+
+  const sli_buffer_manager_mempool_handler_t *mempool_handler = common_mempool_queue.head;
+  for (uint8_t index = 0; (index < common_mempool_queue.size) && (mempool_handler != NULL); index++) {
+    usage->allocated_count += mempool_handler->allocated_buffer_count;
+    usage->max_count += mempool_handler->max_buffer_count;
+    usage->pool_count++;
+    mempool_handler = (const sli_buffer_manager_mempool_handler_t *)mempool_handler->next.node;
+  }
+
+  CORE_ExitAtomic(state);
+  return SL_STATUS_OK;
+}
