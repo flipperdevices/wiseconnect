@@ -43,14 +43,23 @@
 #endif
 
 #include "cmsis_os2.h"
+#include "sl_cmsis_utility.h"
+#include "sl_core.h"
 osEventFlagsId_t ta_events = NULL;
 #define TA_PKT_TX_DONE (1 << 1)
 #ifdef SL_SI91X_SIDE_BAND_CRYPTO
 #define SIDE_BAND_DONE (1 << 2)
 #endif
 
+#define SLI_SI91X_TX_DONE_WAIT_TIMEOUT_MS 1000 ///< Time after which a missing TX done is looked for in hardware
+
 static bool m4_is_using_xtal_without_ta_notification;
 static bool m4_using_xtal;
+
+static sli_si91x_m4_interface_diagnostics_t m4_interface_diagnostics;
+
+// Set by the ISR when it saw TX done but could not set its event flag, so that the waiting thread can still complete
+static volatile bool is_tx_done_flag_lost;
 
 SL_CODE_CLASSIFY(SL_CODE_COMPONENT_SI91X_WIRELESS, SL_CODE_CLASS_TIME_CRITICAL)
 void sl_si91x_host_clear_sleep_indicator(void);
@@ -58,6 +67,59 @@ SL_CODE_CLASSIFY(SL_CODE_COMPONENT_SI91X_WIRELESS, SL_CODE_CLASS_TIME_CRITICAL)
 void IRQ074_Handler(void);
 SL_CODE_CLASSIFY(SL_CODE_COMPONENT_SI91X_WIRELESS, SL_CODE_CLASS_TIME_CRITICAL)
 sl_status_t sli_si91x_bus_read_interrupt_status(uint16_t *int_status);
+
+/**
+ * @brief Drop a TX done left over from an earlier frame.
+ *        It would otherwise end the wait for the next frame before the NWP has read it.
+ */
+static void sli_si91x_discard_stale_tx_done(void)
+{
+  uint32_t flags = osEventFlagsClear(ta_events, TA_PKT_TX_DONE);
+
+  CORE_irqState_t state = CORE_EnterCritical();
+  bool is_stale         = (((int32_t)flags >= 0) && (flags & TA_PKT_TX_DONE)) || is_tx_done_flag_lost;
+  is_tx_done_flag_lost  = false;
+  CORE_ExitCritical(state);
+
+  if (is_stale) {
+    m4_interface_diagnostics.stale_tx_done_count++;
+  }
+}
+
+static void sli_si91x_record_tx_done_timeout(void)
+{
+  CORE_irqState_t state                                 = CORE_EnterCritical();
+  m4_interface_diagnostics.last_timeout_tass_intr_status = TASS_P2P_INTR_CLEAR;
+  m4_interface_diagnostics.last_timeout_m4_intr_set      = M4SS_P2P_INTR_SET_REG;
+  m4_interface_diagnostics.last_timeout_p2p_status       = P2P_STATUS_REG;
+  CORE_ExitCritical(state);
+}
+
+/**
+ * @brief Complete a timed out TX done wait if the NWP did raise TX done but it never reached the waiting thread.
+ * @return true if TX done was found.
+ */
+static bool sli_si91x_recover_tx_done(void)
+{
+  bool is_recovered = false;
+
+  // The ISR must not run in between, or it could report the same TX done a second time
+  CORE_irqState_t state = CORE_EnterCritical();
+
+  if (TASS_P2P_INTR_CLEAR & TX_PKT_TRANSFER_DONE_INTERRUPT) {
+    clear_ta_to_m4_interrupt(TX_PKT_TRANSFER_DONE_INTERRUPT);
+    m4_interface_diagnostics.tx_done_polled_count++;
+    is_recovered = true;
+  } else if (is_tx_done_flag_lost) {
+    is_tx_done_flag_lost = false;
+    m4_interface_diagnostics.tx_done_lost_count++;
+    is_recovered = true;
+  }
+
+  CORE_ExitCritical(state);
+
+  return is_recovered;
+}
 
 /** @addtogroup SOC4
 * @{
@@ -70,9 +132,52 @@ sl_status_t sli_si91x_bus_read_interrupt_status(uint16_t *int_status);
  */
 void sli_si91x_raise_pkt_pending_interrupt_to_ta(void)
 {
+  bool is_tx_done    = false;
+  bool has_timed_out = false;
+
+  sli_si91x_discard_stale_tx_done();
+
+  m4_interface_diagnostics.tx_pending_raised_count++;
+  m4_interface_diagnostics.tx_done_wait_start_tick = osKernelGetTickCount();
+  m4_interface_diagnostics.is_waiting_for_tx_done  = true;
+
   // Write the packet pending interrupt to NWP register
   M4SS_P2P_INTR_SET_REG = TX_PKT_PENDING_INTERRUPT;
-  osEventFlagsWait(ta_events, TA_PKT_TX_DONE, osFlagsWaitAny, osWaitForever);
+
+  // The NWP may read the frame until it signals TX done, so the wait never gives up, it only looks for a lost TX done
+  while (!is_tx_done) {
+    uint32_t flags = osEventFlagsWait(ta_events,
+                                      TA_PKT_TX_DONE,
+                                      osFlagsWaitAny,
+                                      SLI_SYSTEM_MS_TO_TICKS(SLI_SI91X_TX_DONE_WAIT_TIMEOUT_MS));
+
+    if (((int32_t)flags >= 0) && (flags & TA_PKT_TX_DONE)) {
+      is_tx_done = true;
+      if (has_timed_out) {
+        m4_interface_diagnostics.tx_done_late_count++;
+      }
+    } else {
+      if (!has_timed_out) {
+        m4_interface_diagnostics.tx_done_timeout_count++;
+        has_timed_out = true;
+      }
+      sli_si91x_record_tx_done_timeout();
+      is_tx_done = sli_si91x_recover_tx_done();
+    }
+  }
+
+  m4_interface_diagnostics.is_waiting_for_tx_done = false;
+}
+
+void sli_si91x_get_m4_interface_diagnostics(sli_si91x_m4_interface_diagnostics_t *diagnostics)
+{
+  if (diagnostics == NULL) {
+    return;
+  }
+
+  CORE_irqState_t state = CORE_EnterCritical();
+  *diagnostics          = m4_interface_diagnostics;
+  CORE_ExitCritical(state);
 }
 /**
  * @fn          bool sli_si91x_is_m4_using_xtal(void);
@@ -291,11 +396,18 @@ sl_status_t sli_m4_interrupt_isr(void)
 {
   if (TASS_P2P_INTR_CLEAR & TX_PKT_TRANSFER_DONE_INTERRUPT) {
 
-    osEventFlagsSet(ta_events, TA_PKT_TX_DONE);
+    m4_interface_diagnostics.tx_done_isr_count++;
+    uint32_t result = osEventFlagsSet(ta_events, TA_PKT_TX_DONE);
+    if ((int32_t)result < 0) {
+      m4_interface_diagnostics.tx_done_set_failure_count++;
+      is_tx_done_flag_lost = true;
+    }
     // Clear the interrupt
     clear_ta_to_m4_interrupt(TX_PKT_TRANSFER_DONE_INTERRUPT);
 
   } else if (TASS_P2P_INTR_CLEAR & RX_PKT_TRANSFER_DONE_INTERRUPT) {
+
+    m4_interface_diagnostics.rx_done_isr_count++;
 
     // Call done interrupt isr
     sl_status_t status = sli_receive_from_ta_done_isr();
@@ -305,6 +417,8 @@ sl_status_t sli_m4_interrupt_isr(void)
     clear_ta_to_m4_interrupt(RX_PKT_TRANSFER_DONE_INTERRUPT);
 
   } else if (TASS_P2P_INTR_CLEAR & TA_RSI_BUFFER_FULL_CLEAR_EVENT) {
+
+    m4_interface_diagnostics.buffer_full_clear_isr_count++;
 
     mask_ta_interrupt(TA_RSI_BUFFER_FULL_CLEAR_EVENT);
 
@@ -316,11 +430,13 @@ sl_status_t sli_m4_interrupt_isr(void)
   }
 #if defined(SLI_SI917)
   else if (TASS_P2P_INTR_CLEAR & TA_WRITING_ON_COMM_FLASH) {
+    m4_interface_diagnostics.other_isr_count++;
     //! moves m4 app to RAM and polls for NWP done
     sli_mv_m4_app_from_flash_to_ram(TA_WRITES_ON_COMM_FLASH);
     // Clear the interrupt
     clear_ta_to_m4_interrupt(TA_WRITING_ON_COMM_FLASH);
   } else if (TASS_P2P_INTR_CLEAR & NWP_DEINIT_IN_COMM_FLASH) {
+    m4_interface_diagnostics.other_isr_count++;
     //! moves m4 app to RAM and polls for NWP done
     sli_mv_m4_app_from_flash_to_ram(M4_WAIT_FOR_NWP_DEINIT);
     // Clear the interrupt
@@ -328,6 +444,7 @@ sl_status_t sli_m4_interrupt_isr(void)
   }
   //! Below changes are requried for M4 Image upgration in dual flash config
   else if (TASS_P2P_INTR_CLEAR & M4_IMAGE_UPGRADATION_PENDING_INTERRUPT) {
+    m4_interface_diagnostics.other_isr_count++;
     //! moves m4 app to RAM and polls for NWP done
     sli_mv_m4_app_from_flash_to_ram(UPGRADE_M4_IMAGE_OTA);
     // Clear the interrupt
@@ -337,12 +454,14 @@ sl_status_t sli_m4_interrupt_isr(void)
 #ifdef SL_SI91X_SIDE_BAND_CRYPTO
   //! Below changes are requried for SIDE BAND CRYPTO
   else if (TASS_P2P_INTR_CLEAR & SIDE_BAND_CRYPTO_DONE) {
+    m4_interface_diagnostics.other_isr_count++;
     osEventFlagsSet(ta_events, SIDE_BAND_DONE);
     // Clear the interrupt
     clear_ta_to_m4_interrupt(SIDE_BAND_CRYPTO_DONE);
   }
 #endif
   else {
+    m4_interface_diagnostics.invalid_isr_count++;
     SL_DEBUG_LOG_V2(ERROR, "\r\n INVALID INTERRUPT \r\n", 0);
     return SL_STATUS_FAIL;
   }

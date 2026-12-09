@@ -46,6 +46,10 @@ typedef struct {
   uint32_t rx_queue_count;      ///< Number of packets waiting in the RX queue.
   uint32_t pending_events;      ///< HAL thread event flags set but not yet consumed by the HAL thread.
   bool is_global_frame_pending; ///< Whether TX is held back until the NWP answers a global frame.
+  bool is_tx_in_progress;       ///< Whether a frame is being handed to the NWP right now.
+  uint16_t tx_frame_type;       ///< Frame type of the frame being handed to the NWP, or of the last one.
+  uint16_t tx_length;           ///< Payload length of the frame being handed to the NWP, or of the last one.
+  uint8_t tx_queue_id;          ///< NWP queue of the frame being handed to the NWP, or of the last one.
 } sli_hal_si91x_diagnostics_t;
 
 /**

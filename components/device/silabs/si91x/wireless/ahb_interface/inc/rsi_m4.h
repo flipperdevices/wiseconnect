@@ -35,6 +35,7 @@
 #include "sl_device.h"
 #include "sl_status.h"
 #include "sli_code_classification.h"
+#include <stdbool.h>
 /******************************************************
  * *                    Constants
  * ******************************************************/
@@ -273,6 +274,35 @@ SL_CODE_CLASSIFY(SL_CODE_COMPONENT_SI91X_WIRELESS, SL_CODE_CLASS_TIME_CRITICAL)
 sl_status_t sli_si91x_req_wakeup(void);
 SL_CODE_CLASSIFY(SL_CODE_COMPONENT_SI91X_WIRELESS, SL_CODE_CLASS_TIME_CRITICAL)
 void sli_si91x_ta_events_init(void); /*Function used to create and initialize event mechanism for NWP related events */
+
+/**
+ * @brief Counters and register snapshots of the M4 to NWP packet interface, intended for diagnostics.
+ */
+typedef struct {
+  uint32_t tx_pending_raised_count;      ///< TX packet pending interrupts raised to the NWP.
+  uint32_t tx_done_isr_count;            ///< TX transfer done interrupts handled by the ISR.
+  uint32_t rx_done_isr_count;            ///< RX transfer done interrupts handled by the ISR.
+  uint32_t buffer_full_clear_isr_count;  ///< Buffer full clear interrupts handled by the ISR.
+  uint32_t other_isr_count;              ///< Other known interrupts handled by the ISR.
+  uint32_t invalid_isr_count;            ///< ISR entries without any known interrupt pending.
+  uint32_t tx_done_set_failure_count;    ///< TX done interrupts whose event flag could not be set.
+  uint32_t stale_tx_done_count;          ///< TX done flags found set before a new frame was announced.
+  uint32_t tx_done_timeout_count;        ///< Frames whose TX done did not arrive within the wait timeout.
+  uint32_t tx_done_late_count;           ///< Timed out frames completed by a TX done flag that arrived late.
+  uint32_t tx_done_polled_count;         ///< Timed out frames completed by TX done found pending in hardware.
+  uint32_t tx_done_lost_count;           ///< Timed out frames completed after their TX done flag failed to set.
+  uint32_t last_timeout_tass_intr_status; ///< TASS_P2P_INTR_CLEAR at the last TX done timeout.
+  uint32_t last_timeout_m4_intr_set;     ///< M4SS_P2P_INTR_SET_REG at the last TX done timeout.
+  uint32_t last_timeout_p2p_status;      ///< P2P_STATUS_REG at the last TX done timeout.
+  uint32_t tx_done_wait_start_tick;      ///< Tick at which the current or last TX done wait started.
+  bool is_waiting_for_tx_done;           ///< Whether a frame is currently waiting for TX done.
+} sli_si91x_m4_interface_diagnostics_t;
+
+/**
+ * @brief Get a snapshot of the M4 to NWP packet interface diagnostics.
+ * @param[out] diagnostics Pointer to the structure that receives the snapshot.
+ */
+void sli_si91x_get_m4_interface_diagnostics(sli_si91x_m4_interface_diagnostics_t *diagnostics);
 SL_CODE_CLASSIFY(SL_CODE_COMPONENT_SI91X_WIRELESS, SL_CODE_CLASS_TIME_CRITICAL)
 bool sli_si91x_is_m4_using_xtal(void);
 SL_CODE_CLASSIFY(SL_CODE_COMPONENT_SI91X_WIRELESS, SL_CODE_CLASS_TIME_CRITICAL)

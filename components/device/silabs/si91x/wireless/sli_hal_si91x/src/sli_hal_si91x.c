@@ -140,6 +140,12 @@ static osEventFlagsId_t sli_hal_si91x_events = NULL;
 // Other commands are not allowed to be sent while a global frame is being processed by the TA
 static bool is_global_frame_pending = false;
 
+// Frame being handed to the NWP, kept for diagnostics
+static volatile bool is_tx_in_progress = false;
+static uint16_t tx_frame_type          = 0;
+static uint16_t tx_length              = 0;
+static uint8_t tx_queue_id             = 0;
+
 // Routing entries for HAL
 static sli_routing_entry_t hal_si91x_routing_entires[SLI_HAL_SI91X_MAX] = { [SLI_HAL_SI91X_WIFI_COMMON_PACKET] = {
                                                                              .destination_packet_handler =
@@ -463,6 +469,11 @@ static sl_status_t sli_hal_si91x_send_packet_to_bus(sl_wifi_system_packet_t *buf
   frame_type    = (uint16_t)(buffer->desc[2] + (buffer->desc[3] << 8)); // Extract the frame type
   packet_length = (buffer->length & (~0xF000));
 
+  tx_frame_type     = frame_type;
+  tx_length         = packet_length;
+  tx_queue_id       = queue_id;
+  is_tx_in_progress = true;
+
   const uint8_t *data = ((buffer->length & 0XFFF) == 0) ? NULL : buffer->data;
   status              = sli_si91x_bus_write_frame(buffer, data, (buffer->length & 0XFFF));
   if (status != SL_STATUS_OK) {
@@ -489,6 +500,7 @@ static sl_status_t sli_hal_si91x_send_packet_to_bus(sl_wifi_system_packet_t *buf
   sl_si91x_host_clear_sleep_indicator();
 
   sli_si91x_update_tx_command_status(false);
+  is_tx_in_progress = false;
   return status;
 }
 
@@ -718,6 +730,10 @@ sl_status_t sli_hal_si91x_get_diagnostics(sli_hal_si91x_diagnostics_t *diagnosti
 
   diagnostics->pending_events          = osEventFlagsGet(sli_hal_si91x_events);
   diagnostics->is_global_frame_pending = is_global_frame_pending;
+  diagnostics->is_tx_in_progress       = is_tx_in_progress;
+  diagnostics->tx_frame_type           = tx_frame_type;
+  diagnostics->tx_length               = tx_length;
+  diagnostics->tx_queue_id             = tx_queue_id;
 
   return SL_STATUS_OK;
 }
