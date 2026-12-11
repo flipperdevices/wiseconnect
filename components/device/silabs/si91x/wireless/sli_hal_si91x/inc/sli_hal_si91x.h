@@ -150,6 +150,15 @@ SL_CODE_CLASSIFY(SL_CODE_COMPONENT_SLI_HAL_SI91X, SL_CODE_CLASS_TIME_CRITICAL)
 sl_status_t sli_hal_si91x_notify_events(uint32_t flags);
 
 /**
+ * @brief Hold back every TX packet except power mode requests, as the NWP does not enter deep sleep
+ *        if it receives anything else after the power save request. Call right before
+ *        sli_wifi_send_power_save_request(). Held packets are never sent nor completed.
+ * @note  Also keeps the NWP awake until RSI_PS_EnterDeepSleep() releases it right before WFI.
+ * @note  Irreversible: meant for deep sleep without RAM retention.
+ */
+void sli_hal_si91x_close_tx_gate_for_deep_sleep(void);
+
+/**
  * @brief Gets the thread priority of the HAL thread.
  *
  * This function returns the thread priority of the HAL thread.

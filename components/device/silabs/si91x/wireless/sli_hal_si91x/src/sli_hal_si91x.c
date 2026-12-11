@@ -76,6 +76,9 @@ typedef struct {
 #define SLI_HAL_SI91X_IS_GLOBAL_FRAME(command)                                      \
   (((command) == SLI_WIFI_RSP_OPERMODE) || ((command) == SLI_COMMON_RSP_SOFT_RESET) \
    || ((command) == SLI_COMMON_RSP_PWRMODE) || ((command) == SLI_COMMON_RSP_ENABLE_DISABLE_BLE))
+
+#define SLI_HAL_SI91X_CAN_PASS_DEEP_SLEEP_TX_GATE(queue_id, frame_type) \
+  (((queue_id) == SLI_WLAN_MGMT_Q) && ((frame_type) == SLI_COMMON_REQ_PWRMODE))
 /******************************************************
  *               Function Declarations
 ******************************************************/
@@ -99,6 +102,9 @@ SL_CODE_CLASSIFY(SL_CODE_COMPONENT_SLI_HAL_SI91X, SL_CODE_CLASS_TIME_CRITICAL)
 static uint32_t sli_hal_si91x_get_wait_time(bool Is_rx_buffer_submitted,
                                             uint32_t events_received,
                                             uint32_t interrupt_status);
+
+SL_CODE_CLASSIFY(SL_CODE_COMPONENT_SLI_HAL_SI91X, SL_CODE_CLASS_TIME_CRITICAL)
+static bool sli_hal_si91x_park_if_tx_gated(sli_si91x_hal_packet_t *hal_packet);
 
 SL_CODE_CLASSIFY(SL_CODE_COMPONENT_SLI_HAL_SI91X, SL_CODE_CLASS_TIME_CRITICAL)
 static void sli_hal_si91x_handle_ble_tx_event(uint32_t *events_received);
@@ -129,6 +135,9 @@ static sli_queue_t wifi_tx_queue_handle;
 static sli_queue_t ble_tx_queue_handle;
 static sli_queue_t rx_queue_handle;
 
+// Packets held back by the deep sleep TX gate. They are never written to the NWP.
+static sli_queue_t gated_tx_queue_handle;
+
 // Event listener thread ID
 static osThreadId_t hal_thread_ID = NULL;
 
@@ -139,6 +148,11 @@ static osEventFlagsId_t sli_hal_si91x_events = NULL;
 // Power save, soft reset, operational mode response are global frames
 // Other commands are not allowed to be sent while a global frame is being processed by the TA
 static bool is_global_frame_pending = false;
+
+// Deep sleep TX gate, see sli_hal_si91x_close_tx_gate_for_deep_sleep()
+// The NWP fails to enter deep sleep if it receives any frame other than a power mode request
+// after the power save sequence has started, so every other frame is gated instead of being sent
+static volatile bool is_tx_gated_for_deep_sleep = false;
 
 // Routing entries for HAL
 static sli_routing_entry_t hal_si91x_routing_entires[SLI_HAL_SI91X_MAX] = { [SLI_HAL_SI91X_WIFI_COMMON_PACKET] = {
@@ -243,10 +257,40 @@ static uint32_t sli_hal_si91x_get_wait_time(bool Is_rx_buffer_submitted,
   return wait_time;
 }
 
+static bool sli_hal_si91x_park_if_tx_gated(sli_si91x_hal_packet_t *hal_packet)
+{
+  if (!is_tx_gated_for_deep_sleep) {
+    return false;
+  }
+
+  const sl_wifi_system_packet_t *packet = (const sl_wifi_system_packet_t *)hal_packet->data;
+  uint8_t queue_id                      = ((packet->desc[1] & 0xF0) >> 4);
+  uint16_t frame_type                   = (uint16_t)(packet->desc[2] + (packet->desc[3] << 8));
+
+  if (SLI_HAL_SI91X_CAN_PASS_DEEP_SLEEP_TX_GATE(queue_id, frame_type)) {
+    return false;
+  }
+
+  // Gated packets are stored without being sent or marked as completed.
+  // The requester will keep waiting until the system successfully enters deep sleep.
+  sl_status_t status = sli_queue_manager_enqueue(&gated_tx_queue_handle, (void *)hal_packet);
+  SLI_HAL_SI91X_LOG_MESSAGE_ON_ERROR(status, SL_STATUS_OK, "Failed to store gated TX packet: %d");
+  SL_DEBUG_LOG_V2(DEBUG, "H TX gated-> Q: %u, C: 0x%X.\r\n", queue_id, frame_type);
+
+  return true;
+}
+
 static void sli_hal_si91x_handle_ble_tx_event(uint32_t *events_received)
 {
   sli_si91x_hal_packet_t *hal_packet = NULL;
   if (SL_STATUS_OK != sli_queue_manager_dequeue(&ble_tx_queue_handle, (void **)&hal_packet)) {
+    return;
+  }
+
+  if (sli_hal_si91x_park_if_tx_gated(hal_packet)) {
+    if (SLI_QUEUE_MANAGER_IS_QUEUE_EMPTY(&ble_tx_queue_handle)) {
+      *events_received &= ~SLI_HAL_SI91X_BLE_TX_EVENT;
+    }
     return;
   }
 
@@ -274,6 +318,13 @@ static void sli_hal_si91x_handle_wifi_tx_event(uint32_t *events_received)
   if (status != SL_STATUS_OK) {
     SL_DEBUG_LOG_V2(DEBUG, "Failed to dequeue tx packet");
 
+    if (SLI_QUEUE_MANAGER_IS_QUEUE_EMPTY(&wifi_tx_queue_handle)) {
+      *events_received &= ~SLI_HAL_SI91X_WIFI_TX_EVENT;
+    }
+    return;
+  }
+
+  if (sli_hal_si91x_park_if_tx_gated(hal_packet)) {
     if (SLI_QUEUE_MANAGER_IS_QUEUE_EMPTY(&wifi_tx_queue_handle)) {
       *events_received &= ~SLI_HAL_SI91X_WIFI_TX_EVENT;
     }
@@ -486,7 +537,12 @@ static sl_status_t sli_hal_si91x_send_packet_to_bus(sl_wifi_system_packet_t *buf
     SL_DEBUG_LOG_V2(DEBUG, "Global lock set: command 0x%x", (uint16_t)buffer->command);
   }
 
-  sl_si91x_host_clear_sleep_indicator();
+  // Prevent NWP from sleeping if the packets
+  // are being gated before deep sleep.
+  // See rsi_deepsleep_soc.c:615
+  if (!is_tx_gated_for_deep_sleep) {
+    sl_si91x_host_clear_sleep_indicator();
+  }
 
   sli_si91x_update_tx_command_status(false);
   return status;
@@ -496,7 +552,8 @@ static void sli_cleanup_flags_and_queues(void)
 {
   sl_status_t queue_deinit_status = SL_STATUS_FAIL;
 
-  is_global_frame_pending = false;
+  is_global_frame_pending    = false;
+  is_tx_gated_for_deep_sleep = false;
 
   queue_deinit_status = sli_queue_manager_deinit(&wifi_tx_queue_handle, NULL, NULL);
   SLI_HAL_SI91X_LOG_MESSAGE_ON_ERROR(queue_deinit_status, SL_STATUS_OK, "Wi-Fi TX queue deinit failed with status %d");
@@ -506,6 +563,11 @@ static void sli_cleanup_flags_and_queues(void)
 
   queue_deinit_status = sli_queue_manager_deinit(&rx_queue_handle, NULL, NULL);
   SLI_HAL_SI91X_LOG_MESSAGE_ON_ERROR(queue_deinit_status, SL_STATUS_OK, "RX queue deinit failed with status %d");
+
+  queue_deinit_status = sli_queue_manager_deinit(&gated_tx_queue_handle, NULL, NULL);
+  SLI_HAL_SI91X_LOG_MESSAGE_ON_ERROR(queue_deinit_status,
+                                     SL_STATUS_OK,
+                                     "Gated TX queue deinit failed with status %d");
 
   if (sli_hal_si91x_events != NULL) {
     osStatus_t freertos_status = osEventFlagsDelete(sli_hal_si91x_events);
@@ -533,6 +595,7 @@ sl_status_t sli_hal_si91x_init(void)
   sli_queue_manager_init(&wifi_tx_queue_handle, SLI_BUFFER_MANAGER_QUEUE_NODE_POOL);
   sli_queue_manager_init(&ble_tx_queue_handle, SLI_BUFFER_MANAGER_QUEUE_NODE_POOL);
   sli_queue_manager_init(&rx_queue_handle, SLI_BUFFER_MANAGER_QUEUE_NODE_POOL);
+  sli_queue_manager_init(&gated_tx_queue_handle, SLI_BUFFER_MANAGER_QUEUE_NODE_POOL);
 
   sli_hal_si91x_events = osEventFlagsNew(NULL);
 
@@ -687,6 +750,11 @@ sl_status_t sli_hal_si91x_notify_events(uint32_t flags)
   }
 
   return result;
+}
+
+void sli_hal_si91x_close_tx_gate_for_deep_sleep(void)
+{
+  is_tx_gated_for_deep_sleep = true;
 }
 
 osPriority_t sli_hal_si91x_get_thread_priority(void)

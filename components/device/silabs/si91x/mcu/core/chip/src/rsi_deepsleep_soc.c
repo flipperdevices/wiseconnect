@@ -610,6 +610,9 @@ rsi_error_t RSI_PS_EnterDeepSleep(SLEEP_TYPE_T sleepType, uint8_t lf_clk_mode)
   NWPAON_MEM_HOST_ACCESS_CTRL_SET_1 = TASS_REF_CLK_MUX_CTRL;
 #endif
 #endif
+  /* IMPORTANT: Allow NWP sleep here. Otherwise, the M4 stalls
+   * if the NWP is already in sleep mode. */
+  P2P_STATUS_REG &= ~M4_WAKEUP_TA;
   /*Enter sleep with retention*/
   if (sleepType == SLEEP_WITH_RETENTION) {
     /*If retention mode is enabled save the CPU context*/
