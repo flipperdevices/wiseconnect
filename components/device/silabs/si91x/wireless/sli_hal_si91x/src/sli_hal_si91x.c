@@ -539,7 +539,7 @@ static sl_status_t sli_hal_si91x_send_packet_to_bus(sl_wifi_system_packet_t *buf
 
   // Prevent NWP from sleeping if the packets
   // are being gated before deep sleep.
-  // See rsi_deepsleep_soc.c:615
+  // See RSI_PS_EnterDeepSleep().
   if (!is_tx_gated_for_deep_sleep) {
     sl_si91x_host_clear_sleep_indicator();
   }
