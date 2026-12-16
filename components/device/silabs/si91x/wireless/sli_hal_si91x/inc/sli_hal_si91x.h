@@ -150,6 +150,15 @@ SL_CODE_CLASSIFY(SL_CODE_COMPONENT_SLI_HAL_SI91X, SL_CODE_CLASS_TIME_CRITICAL)
 sl_status_t sli_hal_si91x_notify_events(uint32_t flags);
 
 /**
+ * @brief Keep the NWP awake after the next TX packet until the M4 enters sleep.
+ *        Call right before sli_wifi_send_power_save_request().
+ *        Otherwise, the NWP may fall asleep first, which stalls the M4 in RSI_PS_EnterDeepSleep().
+ * @note  The NWP is released by RSI_PS_EnterDeepSleep() right before WFI.
+ * @note  Irreversible: meant for deep sleep without RAM retention.
+ */
+void sli_hal_si91x_hold_nwp_awake_until_sleep(void);
+
+/**
  * @brief Gets the thread priority of the HAL thread.
  *
  * This function returns the thread priority of the HAL thread.

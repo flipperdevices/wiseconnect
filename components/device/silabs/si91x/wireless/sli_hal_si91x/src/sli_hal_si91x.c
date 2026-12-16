@@ -140,6 +140,9 @@ static osEventFlagsId_t sli_hal_si91x_events = NULL;
 // Other commands are not allowed to be sent while a global frame is being processed by the TA
 static bool is_global_frame_pending = false;
 
+// See sli_hal_si91x_hold_nwp_awake_until_sleep()
+static volatile bool is_nwp_held_awake = false;
+
 // Routing entries for HAL
 static sli_routing_entry_t hal_si91x_routing_entires[SLI_HAL_SI91X_MAX] = { [SLI_HAL_SI91X_WIFI_COMMON_PACKET] = {
                                                                              .destination_packet_handler =
@@ -486,7 +489,9 @@ static sl_status_t sli_hal_si91x_send_packet_to_bus(sl_wifi_system_packet_t *buf
     SL_DEBUG_LOG_V2(DEBUG, "Global lock set: command 0x%x", (uint16_t)buffer->command);
   }
 
-  sl_si91x_host_clear_sleep_indicator();
+  if (!is_nwp_held_awake) {
+    sl_si91x_host_clear_sleep_indicator();
+  }
 
   sli_si91x_update_tx_command_status(false);
   return status;
@@ -687,6 +692,11 @@ sl_status_t sli_hal_si91x_notify_events(uint32_t flags)
   }
 
   return result;
+}
+
+void sli_hal_si91x_hold_nwp_awake_until_sleep(void)
+{
+  is_nwp_held_awake = true;
 }
 
 osPriority_t sli_hal_si91x_get_thread_priority(void)
